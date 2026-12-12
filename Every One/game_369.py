@@ -7,9 +7,11 @@ import sys
 import tempfile
 import threading
 import pygame
+from display_utils import set_game_mode
 from font_utils import get_font
-
+from gesture_icons import draw_tutorial_instruction, load_gesture_icons
 from hand_exit import VictoryExit
+from display_utils import set_game_display, handle_fullscreen_toggle
 
 # --- 레트로 픽셀 감성 팔레트 ---
 COLOR_OUTSIDE = (165, 200, 220)
@@ -287,10 +289,24 @@ def _create_vosk_model_access_path(model_path):
     return junction_path, temp_dir
 
 
+def _is_expected_answer(text, current_num):
+    """중간 인식 결과가 이번 턴의 정답(숫자 또는 짝)인지 확인한다."""
+    raw_text = text.replace(" ", "").strip()
+    if not raw_text:
+        return False
+    if check_369(current_num) > 0:
+        return any(word in raw_text for word in ("짝", "착", "짹"))
+    return parse_korean_number(raw_text) == current_num
+
+
 class VoiceRecognizer:
     def __init__(self, current_num=1):
         try:
-            from voice_dependencies import ensure_voice_dependencies
+            from voice_dependencies import (
+                block_size_for,
+                ensure_voice_dependencies,
+                pick_input_samplerate,
+            )
 
             ensure_voice_dependencies()
             import sounddevice
@@ -312,15 +328,20 @@ class VoiceRecognizer:
                 f"Vosk 모델을 불러오지 못했습니다. 모델 폴더가 올바른지 확인해 주세요:\n{model_path}\n{error}"
             ) from error
 
-        device_info = self._sounddevice.query_devices(kind="input")
-        self.native_rate = int(device_info["default_samplerate"])
+        # 16kHz를 지원하면 16kHz로 받아 인식 연산량을 줄인다. (기존: 장치 기본값 44.1~48kHz)
+        self.native_rate = pick_input_samplerate(self._sounddevice)
+        self._block_size = block_size_for(self.native_rate)
 
         # SetGrammar 대신, 턴이 바뀔 때 처리 스레드가 recognizer를 교체한다.
         self._recognizer_type = KaldiRecognizer
         self._recognizer = self._create_recognizer(current_num)
+        self._recognizer_num = current_num
         self._recognizer_generation = 0
+        self._last_partial = ""
+        self._utterance_emitted = False
 
-        self._audio_queue = queue.Queue(maxsize=100)
+        # 0.1초 블록 기준 약 30초 분량
+        self._audio_queue = queue.Queue(maxsize=300)
         self.results = queue.Queue()
         self.errors = queue.Queue()
         self._number_updates = queue.Queue()
@@ -366,13 +387,38 @@ class VoiceRecognizer:
     def _listen(self):
         """오디오를 순차 처리해 턴별 문법으로 확정된 음성 결과를 전달한다."""
         try:
-            with self._sounddevice.RawInputStream(
-                samplerate=self.native_rate,
-                blocksize=8000,
-                dtype="int16",
-                channels=1,
-                callback=self._audio_callback,
-            ):
+            stream_kwargs = {
+                "samplerate": self.native_rate,
+                "blocksize": self._block_size,
+                "dtype": "int16",
+                "channels": 1,
+                "callback": self._audio_callback,
+            }
+            try:
+                parent_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                if parent_dir not in sys.path:
+                    sys.path.insert(0, parent_dir)
+                from voice_dependencies import get_valid_input_device
+                input_dev = get_valid_input_device(self._sounddevice)
+                if input_dev is not None:
+                    stream_kwargs["device"] = input_dev
+            except Exception:
+                pass
+
+            def _open_stream(kwargs):
+                return self._sounddevice.RawInputStream(**kwargs)
+
+            try:
+                stream = _open_stream(stream_kwargs)
+            except Exception as stream_err:
+                # 외장 마이크 장치 설정으로 열리지 않으면 device 인자를 제거하고 기본 마이크로 fallback
+                if "device" in stream_kwargs:
+                    stream_kwargs.pop("device", None)
+                    stream = _open_stream(stream_kwargs)
+                else:
+                    raise stream_err
+
+            with stream:
                 while not self._stop_event.is_set():
                     current_num = None
                     generation = None
@@ -392,7 +438,10 @@ class VoiceRecognizer:
 
                     if current_num is not None:
                         self._recognizer = self._create_recognizer(current_num)
+                        self._recognizer_num = current_num
                         self._recognizer_generation = generation
+                        self._last_partial = ""
+                        self._utterance_emitted = False
                         self.clear_results()
 
                     try:
@@ -403,10 +452,34 @@ class VoiceRecognizer:
                         audio_generation = self._generation
                     recognizer_generation = self._recognizer_generation
                     if self._recognizer.AcceptWaveform(audio):
-                        result = self._recognizer.Result()
+                        # 발화 확정. 중간 결과로 이미 보냈다면 중복 전송하지 않는다.
+                        transcript = json.loads(
+                            self._recognizer.Result()
+                        ).get("text", "")
+                        already_sent = self._utterance_emitted
+                        self._last_partial = ""
+                        self._utterance_emitted = False
+                        if already_sent:
+                            continue
                     else:
-                        continue
-                    transcript = json.loads(result).get("text", "")
+                        # 말하는 도중: 중간 결과가 현재 정답과 일치하고 0.2초 동안
+                        # 유지되면 문장 끝(무음)을 기다리지 않고 바로 보낸다.
+                        # 정답이 아닌 중간 결과("십삼" 중 "십" 등)는 확정될 때까지 기다린다.
+                        partial = json.loads(
+                            self._recognizer.PartialResult()
+                        ).get("partial", "")
+                        stable = partial and partial == self._last_partial
+                        self._last_partial = partial
+                        if (
+                            not stable
+                            or self._utterance_emitted
+                            or not _is_expected_answer(
+                                partial, self._recognizer_num
+                            )
+                        ):
+                            continue
+                        self._utterance_emitted = True
+                        transcript = partial
                     with self._generation_lock:
                         is_current_generation = (
                             audio_generation == self._generation
@@ -513,6 +586,8 @@ def draw_pixel_cafe_scene(screen):
 def run_tutorial(screen, font_large, font_medium, font_small, hand_controller=None):
     """게임 시작 전 규칙과 조작법을 알려주는 블랙보드 스타일 튜토리얼 화면"""
     clock = pygame.time.Clock()
+    tutorial_font = get_font(32, bold=True)
+    gesture_icons = load_gesture_icons()
     running = True
     entry_ready_at = pygame.time.get_ticks() + 1500
     fist_armed = hand_controller is None
@@ -573,31 +648,33 @@ def run_tutorial(screen, font_large, font_medium, font_small, hand_controller=No
         screen.blit(title_surf, (1040 // 2 - title_surf.get_width() // 2, 70))
 
         rules = [
-            "1. 턴이 돌아올 때마다 차례대로 숫자를 말하거나 입력하세요.",
-            "2. 숫자에 3, 6, 9가 포함되어 있다면 숫자가 아닌 '짝'을 외쳐야 합니다!",
-            "3. 제한 시간(5초) 내에 올바른 대답을 하지 못하면 게임이 종료됩니다.",
-            "",
-            "[조작 방법]",
-            "· 음성 조작: 마이크를 통해 숫자를 발음하거나 '짝'이라고 말하기",
-            "· 키보드 조작: 숫자 입력 후 [Enter], '짝'일 경우 [Space] 한 번"
+            "3·6·9면 '짝'!",
+            "그 외에는 숫자 말하기",
+            "5초 안에 대답하기",
+            "VOICE|Voice: 숫자 또는 '짝' 말하기",
+            "V|V: 메뉴로 나가기",
         ]
 
         y_offset = 150
         for rule in rules:
-            color = (255, 215, 0) if "조작 방법" in rule or "1." in rule or "2." in rule or "3." in rule else WHITE
-            rule_surf = font_medium.render(rule, True, color)
-            screen.blit(rule_surf, (80, y_offset))
-            y_offset += 40
+            color = (255, 215, 0) if "짝" in rule else WHITE
+            draw_tutorial_instruction(
+                screen,
+                tutorial_font,
+                rule,
+                (80, y_offset),
+                color,
+                gesture_icons,
+            )
+            y_offset += 56
 
         if transition_until is not None:
             prompt_text = "잠시 후 게임이 시작됩니다..."
         elif now < entry_ready_at:
-            prompt_text = "안내를 읽어 주세요. 잠시 후 시작 입력이 활성화됩니다."
-        elif hand_controller is not None:
-            prompt_text = "▶ SPACE / 주먹: 시작 | ESC / V 모양 1초: 메뉴"
+            prompt_text = "안내를 읽어 주세요..."
         else:
-            prompt_text = "▶ SPACE / ENTER: 게임 시작 | ESC: 메뉴"
-        prompt_surf = font_medium.render(prompt_text, True, (150, 255, 150))
+            prompt_text = "[FIST] 시작    |    [V] 메뉴로 나가기"
+        prompt_surf = tutorial_font.render(prompt_text, True, (150, 255, 150))
         screen.blit(prompt_surf, (1040 // 2 - prompt_surf.get_width() // 2, 500))
 
         pygame.display.flip()
@@ -610,8 +687,7 @@ def run_game(hand_controller=None):
     SCREEN_WIDTH = 800
     SCREEN_HEIGHT = 600
 
-    screen = pygame.display.set_mode((1040, 600))
-    pygame.display.set_caption("Every One - 369 Mini Game")
+    screen = set_game_display((1040, 600), "Every One - 369 Mini Game")
     clock = pygame.time.Clock()
 
     font_large = get_font(42, bold=True)
@@ -717,6 +793,8 @@ def run_game(hand_controller=None):
                     running = False
 
                 if event.type == pygame.KEYDOWN:
+                    if handle_fullscreen_toggle(event):
+                        continue
                     if event.key == pygame.K_ESCAPE:
                         running = False
                         break
@@ -845,7 +923,7 @@ def run_game(hand_controller=None):
             screen.blit(msg_txt, (35, 542))
 
             if recognizer is not None:
-                mic_txt = font_small.render("🎤 마이크 듣는 중", True, GREEN)
+                mic_txt = font_small.render("마이크 듣는 중", True, GREEN)
                 screen.blit(mic_txt, (650, 15))
 
             if game_over or game_clear:

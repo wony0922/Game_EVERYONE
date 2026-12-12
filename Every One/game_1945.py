@@ -3,10 +3,12 @@ import os
 import random
 import sys
 import pygame
+from display_utils import set_game_mode
 from font_utils import get_font
 from hand_input import scale_hand_x
 from game_tutorial import show_tutorial
 from hand_exit import VictoryExit
+from display_utils import set_game_display, handle_fullscreen_toggle
 
 # 상위 경로 모듈 검색 추가 (hand_controller 불러오기용)
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -146,8 +148,16 @@ class Bullet:
 
 class Enemy:
     """화면 위쪽에서 내려오거나 플레이어를 향해 대각선으로 이동하는 적."""
-    def __init__(self, target_x=None, target_y=None, speed_bonus=0.0):
-        self.is_diagonal = random.random() < 0.3 and target_x is not None
+    def __init__(
+        self,
+        target_x=None,
+        target_y=None,
+        speed_bonus=0.0,
+        diagonal_chance=0.3,
+    ):
+        self.is_diagonal = (
+            random.random() < diagonal_chance and target_x is not None
+        )
 
         if self.is_diagonal:
             spawn_side = random.choice(["top", "left", "right"])
@@ -313,8 +323,7 @@ def run_game(hand_controller=None):
         except Exception as e:
             print(f"[1945] HandController 생성 실패: {e}")
 
-    screen = pygame.display.set_mode((WINDOW_WIDTH, HEIGHT))
-    pygame.display.set_caption("Every One - 1945 Air Combat")
+    screen = set_game_display((WINDOW_WIDTH, HEIGHT), "Every One - 1945 Air Combat")
     clock = pygame.time.Clock()
 
     font_large = get_font(42, bold=True)
@@ -326,15 +335,14 @@ def run_game(hand_controller=None):
         screen,
         "1945 AIR COMBAT - 규칙 및 조작법",
         [
-            ("게임 목표", [
-                "적을 격추하며 살아남으세요. 5분 후 보스가 등장합니다.",
-                "목숨을 모두 잃기 전에 보스를 물리치면 승리합니다.",
+            ("목표", [
+                "적 격추! 5분 뒤 보스 처치!",
+                "시간이 지날수록 적이 더 빠르고 다양해집니다.",
             ]),
-            ("조작 방법", [
-                "손 좌우 이동 또는 ← / →, A / D: 비행기 이동",
-                "비행기는 자동으로 발사합니다.",
-                "주먹(Fist) 또는 Space: 폭탄 사용 | ESC: 메뉴",
-                "아이템을 획득하면 폭탄·방어막·드론 효과를 얻습니다.",
+            ("조작", [
+                "POINT|Point: 비행기 이동 · 자동 발사",
+                "FIST|Fist: 필살 폭탄",
+                "V|V: 메뉴로 나가기",
             ]),
         ],
         hand_controller,
@@ -428,6 +436,8 @@ def run_game(hand_controller=None):
             if event.type == pygame.QUIT:
                 running = False
             elif event.type == pygame.KEYDOWN:
+                if handle_fullscreen_toggle(event):
+                    continue
                 if event.key == pygame.K_ESCAPE:
                     running = False
                 elif (game_over or game_clear) and event.key in (pygame.K_SPACE, pygame.K_RETURN):
@@ -460,7 +470,17 @@ def run_game(hand_controller=None):
 
             if boss is None:
                 if random.random() < spawn_rate and len(enemies) < (8 + difficulty_level * 2):
-                    enemies.append(Enemy(player.x, player.y, speed_bonus=speed_bonus))
+                    diagonal_chance = min(
+                        0.3 + (difficulty_level - 1) * 0.02, 0.6
+                    )
+                    enemies.append(
+                        Enemy(
+                            player.x,
+                            player.y,
+                            speed_bonus=speed_bonus,
+                            diagonal_chance=diagonal_chance,
+                        )
+                    )
             else:
                 boss.update(current_time, enemy_bullets, player.x, player.y)
 
@@ -598,6 +618,12 @@ def run_game(hand_controller=None):
         if boss is None:
             timer_txt = font_medium.render(f"BOSS IN: {remaining_boss_time // 60:02d}:{remaining_boss_time % 60:02d}", True, GREEN)
             screen.blit(timer_txt, (20, 50))
+            threat_txt = font_small.render(
+                f"THREAT LEVEL: {difficulty_level}",
+                True,
+                ORANGE,
+            )
+            screen.blit(threat_txt, (20, 78))
         else:
             pygame.draw.rect(screen, RED, (WIDTH // 2 - 150, 15, 300, 16))
             pygame.draw.rect(screen, GREEN, (WIDTH // 2 - 150, 15, int(300 * (boss.hp / boss.max_hp)), 16))
