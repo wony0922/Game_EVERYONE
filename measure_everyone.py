@@ -29,7 +29,8 @@ import time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 GAME_DIR = os.path.join(ROOT, "Every One")
-for p in (ROOT, GAME_DIR):
+# 저장소 최상위 모듈(voice_dependencies 등)이 'Every One' 폴더의 같은 이름 모듈보다 먼저 잡히게 한다.
+for p in (GAME_DIR, ROOT):
     if p not in sys.path:
         sys.path.insert(0, p)
 
@@ -374,12 +375,20 @@ def run_monitor(args):
 def run_voice(args):
     import sounddevice as sd
     from vosk import KaldiRecognizer, Model, SetLogLevel
-    from voice_dependencies import find_vosk_model, get_valid_input_device, pick_input_samplerate
+    # 'Every One' 폴더에도 같은 이름의 모듈이 있어, 저장소 최상위 파일을 경로로 직접 불러온다.
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("root_voice_dependencies", os.path.join(ROOT, "voice_dependencies.py"))
+    _vd = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_vd)
+    find_vosk_model, get_valid_input_device, pick_input_samplerate = (
+        _vd.find_vosk_model, _vd.get_valid_input_device, _vd.pick_input_samplerate)
     from Stroop_Game import COLOR_ALIASES
 
     SetLogLevel(-1)
-    model_dir = os.environ.get("VOSK_MODEL_PATH") or find_vosk_model(
-        [GAME_DIR, ROOT, os.path.join(GAME_DIR, "vosk-model-small-ko-0.22")])
+    # VOSK_MODEL_PATH는 모델 폴더 자체이거나 모델 폴더를 담은 폴더여도 된다(find_vosk_model이 둘 다 확인).
+    model_dir = find_vosk_model([GAME_DIR, ROOT])
+    if model_dir and not model_dir.isascii() and os.name == "nt":
+        print("[주의] Windows의 Vosk는 한글 등 ASCII가 아닌 경로의 모델을 열지 못할 수 있습니다:", model_dir)
     if not model_dir:
         raise SystemExit("Vosk 모델을 찾지 못했습니다. STROOP 게임을 한 번 실행하거나 VOSK_MODEL_PATH를 지정하세요.")
     model = Model(str(model_dir))
