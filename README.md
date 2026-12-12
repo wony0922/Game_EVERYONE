@@ -112,3 +112,18 @@ chmod +x run_raspberrypi.sh
 `fonts-noto-cjk`는 모든 게임 화면의 한글 글꼴과 Tkinter의 한글 표시를 위해 필요합니다. 프로그램은 Windows에서 맑은 고딕을, Linux에서 Noto CJK/Nanum 글꼴을 우선 사용합니다. USB 카메라는 Linux V4L2 백엔드로 열며, Pi에서는 CPU 부하를 줄이기 위해 640×480을 요청합니다. MediaPipe 추론과 게임 프레임 속도는 데스크톱 PC보다 낮을 수 있습니다.
 
 Raspberry Pi CSI 카메라는 `libcamera` 경로 때문에 OpenCV V4L2 장치로 바로 열리지 않을 수 있으므로 USB 웹캠 사용을 권장합니다. USB 카메라가 열리지 않으면 `ls -l /dev/video0`으로 장치와 권한을 확인하세요. 사용자를 `video` 그룹에 추가한 경우 로그아웃 후 다시 로그인해야 권한이 반영됩니다. Tkinter와 Pygame 창을 띄우므로 SSH 전용 헤드리스 환경에서는 실행할 수 없습니다.
+
+## 라이선스
+
+Every One 자체 코드는 [MIT 라이선스](LICENSE)를 따릅니다.
+MediaPipe 모델, 음성 모델, 연동 게임(Chocolate Doom, Freedoom, SuperTuxKart, MarioPygame) 등 제3자 구성 요소의 라이선스는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)를 참고하십시오.
+
+## 성능 측정
+
+`measure_everyone.py`로 제스처 인식률, 처리 속도, 음성 인식률, 자원 사용량, SUS 점수를 잴 수 있습니다.
+
+```
+python measure_everyone.py perf --seconds 60 --label PC
+python measure_everyone.py gesture --participant P01
+python measure_everyone.py summary
+```

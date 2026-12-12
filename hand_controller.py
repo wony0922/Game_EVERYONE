@@ -38,45 +38,10 @@ HAND_CONNECTIONS_SET = frozenset(
 # ══════════════════════════════════════════════════════════
 #  동작 인식 함수 정의 (개선된 관절 높이 비교 방식)
 # ══════════════════════════════════════════════════════════
-def _dy(a, b):
-    return abs(a.y - b.y)
+# 판별 규칙과 템플릿 비교는 gesture_recognizer.py 하나에 모아 두고
+# 게임·학습 모드·손 동작 앱이 함께 쓴다.
+from gesture_recognizer import recognize_gesture  # noqa: E402
 
-def _dx(a, b):
-    return abs(a.x - b.x)
-
-def detect_point(lm):
-    """가리키기 (Point): 검지만 펴지고 나머지 손가락은 접힘"""
-    wrist = lm[0]
-    # 검지 끝(8)이 PIP(6)보다 위(y가 작음)에 있고, 나머지(중지, 약지, 새끼)는 접혀 있음
-    index_extended = lm[8].y < lm[6].y and _dy(lm[8], wrist) > 0.12
-    others_curled = all(lm[tip].y > lm[pip].y for tip, pip in [(12, 10), (16, 14), (20, 18)])
-    return index_extended and others_curled
-
-def detect_victory(lm):
-    """승리 V (Victory): 검지와 중지만 펴지고 나머지 손가락은 접힘"""
-    index_mid_extended = lm[8].y < lm[6].y and lm[12].y < lm[10].y
-    ring_pinky_curled = all(lm[tip].y > lm[pip].y for tip, pip in [(16, 14), (20, 18)])
-    return index_mid_extended and ring_pinky_curled
-
-def detect_fist(lm):
-    """주먹 (Fist): 네 손가락 모두 접혀 있음"""
-    wrist = lm[0]
-    return all(lm[tip].y > lm[pip].y or _dy(lm[tip], wrist) < 0.13
-               for tip, pip in [(8, 6), (12, 10), (16, 14), (20, 18)])
-
-def detect_open_palm(lm):
-    """펴진 손 (Open Palm): 네 손가락 모두 확실히 펴져 있음"""
-    wrist = lm[0]
-    return all(lm[tip].y < lm[pip].y and _dy(lm[tip], wrist) > 0.12
-               for tip, pip in [(8, 6), (12, 10), (16, 14), (20, 18)])
-
-# 구별이 명확한 제스처를 먼저 검사하도록 순서 배치
-GESTURE_DEFINITIONS = [
-    ("Point", detect_point),
-    ("Victory", detect_victory),
-    ("Fist", detect_fist),
-    ("Open Palm", detect_open_palm),
-]
 
 def load_custom_gestures():
     if os.path.exists(CUSTOM_GESTURES_FILE):
@@ -87,41 +52,9 @@ def load_custom_gestures():
             return []
     return []
 
-def landmark_distance(lm_a, lm_b):
-    if not lm_a or not lm_b or len(lm_a) != len(lm_b):
-        return float("inf")
-    total = 0.0
-    for a, b in zip(lm_a, lm_b):
-        dx = a.get("x", 0) - b.get("x", 0)
-        dy = a.get("y", 0) - b.get("y", 0)
-        dz = a.get("z", 0) - b.get("z", 0)
-        total += dx * dx + dy * dy + dz * dz
-    return math.sqrt(total / len(lm_a))
-
 def landmarks_to_dicts(lm_list):
     return [{"x": l.x, "y": l.y, "z": l.z} for l in lm_list]
 
-def recognize_gesture(lm_list, custom_gestures):
-    for name, detect_fn in GESTURE_DEFINITIONS:
-        if detect_fn(lm_list):
-            return name
-
-    lm_dicts = landmarks_to_dicts(lm_list)
-    best_name = None
-    best_dist = float("inf")
-    for cg in custom_gestures:
-        stored = cg.get("landmarks", [])
-        if not stored:
-            continue
-        dist = landmark_distance(lm_dicts, stored)
-        if dist < best_dist:
-            best_dist = dist
-            best_name = cg["name"]
-
-    if best_name and best_dist < 0.35:
-        return best_name
-
-    return "Unknown"
 
 def draw_hand_landmarks(image, lm_list, connections=HAND_CONNECTIONS_SET,
                         landmark_color=(0, 0, 255), connection_color=(0, 255, 0),
