@@ -8,12 +8,13 @@ import mediapipe as mp
 import os
 import json
 import time
-import math
+
 import tkinter as tk
 from PIL import Image, ImageTk
 from datetime import datetime
 from camera_utils import open_camera as open_platform_camera
 from ui_font import get_tk_font_family
+from gesture_recognizer import GESTURE_DEFINITIONS, recognize_gesture as shared_recognize
 
 
 # ══════════════════════════════════════════════════════════
@@ -28,7 +29,10 @@ MODEL_PATH = os.path.join(BASE_DIR, "hand_landmarker.task")
 os.makedirs(PHOTO_DIR, exist_ok=True)
 
 # ══════════════════════════════════════════════════════════
-#  정확도(Accuracy) 관리 (범위: 0.0 ~ 1.0)
+#  학습 점수 관리 (범위: 0.0 ~ 1.0)
+#  사용자가 YES/NO로 학습 반영을 승인한 이력을 점수로 나타낸 것이다.
+#  인식 정확도를 실험으로 잰 값이 아니므로 화면에는 '학습 점수'로 표시한다.
+#  (파일과 변수 이름은 기존 데이터와의 호환을 위해 accuracy를 그대로 쓴다.)
 # ══════════════════════════════════════════════════════════
 DEFAULT_ACCURACY = 0.800
 
@@ -82,46 +86,17 @@ def calculate_accuracy_on_no(current_acc):
 # ══════════════════════════════════════════════════════════
 #  기본 제스처 정의 (4종)
 # ══════════════════════════════════════════════════════════
-def _dy(a, b):
-    return abs(a.y - b.y)
+# 화면에 보여 줄 한국어 이름 ↔ 게임이 쓰는 이름
+DISPLAY_NAMES = {
+    "Open Palm": "펴진 손 (Open Palm)",
+    "Fist": "주먹 (Fist)",
+    "Point": "가리키기 (Point)",
+    "Victory": "승리 V (Victory)",
+}
 
 
-def _dx(a, b):
-    return abs(a.x - b.x)
+BASE_GESTURES = [(DISPLAY_NAMES[n], fn) for n, fn in GESTURE_DEFINITIONS]
 
-
-def detect_open_palm(lm):
-    index, middle, ring, pinky, wrist = lm[8], lm[12], lm[16], lm[20], lm[0]
-    return all(_dy(p, wrist) > 0.04 and _dx(p, wrist) > 0.015
-               for p in [index, middle, ring, pinky])
-
-
-def detect_fist(lm):
-    index, middle, ring, pinky, wrist = lm[8], lm[12], lm[16], lm[20], lm[0]
-    return all(_dy(p, wrist) < 0.18 and _dx(p, wrist) < 0.12
-               for p in [index, middle, ring, pinky])
-
-
-def detect_point(lm):
-    index, middle, ring, pinky, wrist = lm[8], lm[12], lm[16], lm[20], lm[0]
-    return (_dy(index, wrist) > 0.04 and
-            all(_dy(p, wrist) < 0.18 and _dx(p, wrist) < 0.15
-                for p in [middle, ring, pinky]))
-
-
-def detect_victory(lm):
-    index, middle, ring, pinky, wrist = lm[8], lm[12], lm[16], lm[20], lm[0]
-    return (_dy(index, wrist) > 0.1 and _dy(middle, wrist) > 0.1 and
-            all(_dy(p, wrist) < 0.09 and _dx(p, wrist) < 0.06
-                for p in [ring, pinky]))
-
-
-BASE_GESTURES = [
-    ("펴진 손 (Open Palm)", detect_open_palm),
-    ("주먹 (Fist)", detect_fist),
-    ("가리키기 (Point)", detect_point),
-    ("승리 V (Victory)", detect_victory),
-]
 
 
 # ══════════════════════════════════════════════════════════
@@ -142,48 +117,19 @@ def save_custom_gestures(gestures):
         json.dump(gestures, f, ensure_ascii=False, indent=2)
 
 
-def landmark_distance(lm_a, lm_b):
-    if not lm_a or not lm_b or len(lm_a) != len(lm_b):
-        return float("inf")
-    total = 0.0
-    for a, b in zip(lm_a, lm_b):
-        dx = a.get("x", 0) - b.get("x", 0)
-        dy = a.get("y", 0) - b.get("y", 0)
-        dz = a.get("z", 0) - b.get("z", 0)
-        total += dx * dx + dy * dy + dz * dz
-    return math.sqrt(total / len(lm_a))
-
-
 def landmarks_to_dicts(lm_list):
     return [{"x": float(l.x), "y": float(l.y), "z": float(l.z)} for l in lm_list]
 
 
 def recognize_gesture(lm_list, custom_list, session_samples=None):
-    for name, detect_fn in BASE_GESTURES:
-        if detect_fn(lm_list):
-            return name
-
+    """게임과 같은 판별기(gesture_recognizer)를 쓰고, 이름만 한국어로 바꿔 보여 준다."""
     candidates = list(custom_list)
     if session_samples:
         candidates.extend(session_samples)
-
-    lm_dicts = landmarks_to_dicts(lm_list)
-    best_name = None
-    best_dist = float("inf")
-
-    for cg in candidates:
-        stored = cg.get("landmarks", [])
-        if not stored:
-            continue
-        dist = landmark_distance(lm_dicts, stored)
-        if dist < best_dist:
-            best_dist = dist
-            best_name = cg["name"]
-
-    if best_name and best_dist < 0.38:
-        return best_name
-
-    return "알 수 없음"
+    name = shared_recognize(lm_list, candidates)
+    if name == "Unknown":
+        return "알 수 없음"
+    return DISPLAY_NAMES.get(name, name)
 
 
 # ══════════════════════════════════════════════════════════
@@ -356,11 +302,11 @@ class FinalConfirmationModal:
         acc_frame = tk.Frame(self.root, bg="#181a29", bd=1, relief="solid", padx=16, pady=12)
         acc_frame.pack(fill="x", padx=24, pady=16)
 
-        curr_lbl = tk.Label(acc_frame, text=f"현재 모델 정확도: {self.current_accuracy:.3f}",
+        curr_lbl = tk.Label(acc_frame, text=f"현재 학습 점수: {self.current_accuracy:.3f}",
                             font=(self.font_family, 11, "bold"), fg="#70a1ff", bg="#181a29")
         curr_lbl.pack(pady=2)
 
-        yes_info = tk.Label(acc_frame, text=f"▶ YES 선택 시: {self.current_accuracy:.3f} ➔ {self.expected_yes_acc:.3f} (정확도 상승 📈)",
+        yes_info = tk.Label(acc_frame, text=f"▶ YES 선택 시: {self.current_accuracy:.3f} ➔ {self.expected_yes_acc:.3f} (점수 상승 📈)",
                             font=(self.font_family, 10, "bold"), fg="#2ed573", bg="#181a29")
         yes_info.pack(pady=3)
 
@@ -557,7 +503,7 @@ def main():
                 mode_str = "TEST MODE (5 New Samples Applied)  |  [Space]: Final Decision (YES/NO)"
                 cv2.putText(display, mode_str, (15, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (100, 255, 150), 2, cv2.LINE_AA)
 
-            acc_str = f"Accuracy: {current_accuracy:.3f}"
+            acc_str = f"Learn score: {current_accuracy:.3f}"
             (aw, _), _ = cv2.getTextSize(acc_str, cv2.FONT_HERSHEY_SIMPLEX, 0.7, 2)
             cv2.putText(display, acc_str, (w - aw - 20, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 220, 100), 2, cv2.LINE_AA)
 
@@ -603,7 +549,7 @@ def main():
 
                     print("\n" + "★" * 60)
                     print(f" [반영 완료] 5개 학습 데이터가 기본 모드에 최종 반영되었습니다!")
-                    print(f" 정확도 수치 상승: ➔ {current_accuracy:.3f}")
+                    print(f" 학습 점수 상승: ➔ {current_accuracy:.3f}")
                     print("★" * 60 + "\n")
 
                     session_samples = []
@@ -615,7 +561,7 @@ def main():
 
                     print("\n" + "▼" * 60)
                     print(" [반영 취소] 신규 학습 데이터 5개가 폐기되었습니다.")
-                    print(f" 정확도 수치 하락: ➔ {current_accuracy:.3f}")
+                    print(f" 학습 점수 하락: ➔ {current_accuracy:.3f}")
                     print("▼" * 60 + "\n")
 
                     session_samples = []

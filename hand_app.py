@@ -17,10 +17,11 @@ import numpy as np
 import os
 import json
 import time
-import math
+
 import tkinter as tk
 from tkinter import messagebox
 from PIL import Image, ImageTk
+from gesture_recognizer import GESTURE_DEFINITIONS as SHARED_RULES, recognize_gesture as shared_recognize
 from datetime import datetime
 from camera_utils import enumerate_cameras as enumerate_platform_cameras
 from camera_utils import open_camera as open_platform_camera
@@ -65,48 +66,17 @@ HAND_CONNECTIONS_SET = frozenset(
 #  기본 동작 정의 (5종)
 # ══════════════════════════════════════════════════════════
 
-def _dy(a, b):
-    return abs(a.y - b.y)
-
-def _dx(a, b):
-    return abs(a.x - b.x)
-
-
-def detect_open_palm(lm):
-    """펴진 손 (Open Palm)"""
-    index, middle, ring, pinky, wrist = lm[8], lm[12], lm[16], lm[20], lm[0]
-    return all(_dy(p, wrist) > 0.04 and _dx(p, wrist) > 0.015
-               for p in [index, middle, ring, pinky])
+# 화면에 보여 줄 한국어 이름 ↔ 게임이 쓰는 이름
+DISPLAY_NAMES = {
+    "Open Palm": "펴진 손 (Open Palm)",
+    "Fist": "주먹 (Fist)",
+    "Point": "가리키기 (Point)",
+    "Victory": "승리 V (Victory)",
+}
 
 
-def detect_fist(lm):
-    """주먹 (Fist)"""
-    index, middle, ring, pinky, wrist = lm[8], lm[12], lm[16], lm[20], lm[0]
-    return all(_dy(p, wrist) < 0.18 and _dx(p, wrist) < 0.12
-               for p in [index, middle, ring, pinky])
+GESTURE_DEFINITIONS = [(DISPLAY_NAMES[n], fn) for n, fn in SHARED_RULES]
 
-
-def detect_point(lm):
-    """가리키기 (Point)"""
-    index, middle, ring, pinky, wrist = lm[8], lm[12], lm[16], lm[20], lm[0]
-    return (_dy(index, wrist) > 0.04 and
-            all(_dy(p, wrist) < 0.18 and _dx(p, wrist) < 0.15
-                for p in [middle, ring, pinky]))
-
-
-def detect_victory(lm):
-    """승리 V (Victory)"""
-    index, middle, ring, pinky, wrist = lm[8], lm[12], lm[16], lm[20], lm[0]
-    return (_dy(index, wrist) > 0.1 and _dy(middle, wrist) > 0.1 and
-            all(_dy(p, wrist) < 0.09 and _dx(p, wrist) < 0.06
-                for p in [ring, pinky]))
-
-GESTURE_DEFINITIONS = [
-    ("펴진 손 (Open Palm)", detect_open_palm),
-    ("주먹 (Fist)", detect_fist),
-    ("가리키기 (Point)", detect_point),
-    ("승리 V (Victory)", detect_victory),
-]
 
 # ══════════════════════════════════════════════════════════
 #  커스텀 동작 관리
@@ -132,19 +102,6 @@ def save_custom_gestures(gestures):
 custom_gestures = load_custom_gestures()
 
 
-def landmark_distance(lm_a, lm_b):
-    """두 랜드마크 dict 리스트 사이의 정규화된 유클리드 거리."""
-    if not lm_a or not lm_b or len(lm_a) != len(lm_b):
-        return float("inf")
-    total = 0.0
-    for a, b in zip(lm_a, lm_b):
-        dx = a.get("x", 0) - b.get("x", 0)
-        dy = a.get("y", 0) - b.get("y", 0)
-        dz = a.get("z", 0) - b.get("z", 0)
-        total += dx * dx + dy * dy + dz * dz
-    return math.sqrt(total / len(lm_a))
-
-
 def landmarks_to_dicts(lm_list):
     """MediaPipe NormalizedLandmark 리스트 → dict 리스트."""
     return [{"x": l.x, "y": l.y, "z": l.z} for l in lm_list]
@@ -155,29 +112,11 @@ def landmarks_to_dicts(lm_list):
 # ══════════════════════════════════════════════════════════
 
 def recognize_gesture(lm_list):
-    """NormalizedLandmark 리스트로부터 동작을 인식하여 이름 문자열 반환."""
-    # 1) 기본 동작
-    for name, detect_fn in GESTURE_DEFINITIONS:
-        if detect_fn(lm_list):
-            return name
-
-    # 2) 커스텀 동작 (랜드마크 패턴 매칭)
-    lm_dicts = landmarks_to_dicts(lm_list)
-    best_name = None
-    best_dist = float("inf")
-    for cg in custom_gestures:
-        stored = cg.get("landmarks", [])
-        if not stored:
-            continue
-        dist = landmark_distance(lm_dicts, stored)
-        if dist < best_dist:
-            best_dist = dist
-            best_name = cg["name"]
-
-    if best_name and best_dist < 0.35:
-        return best_name
-
-    return "알 수 없음"
+    """게임과 같은 판별기(gesture_recognizer)를 쓰고, 이름만 한국어로 바꿔 보여 준다."""
+    name = shared_recognize(lm_list, custom_gestures)
+    if name == "Unknown":
+        return "알 수 없음"
+    return DISPLAY_NAMES.get(name, name)
 
 
 # ══════════════════════════════════════════════════════════
@@ -513,7 +452,7 @@ def main():
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
 
             acc_val = load_accuracy()
-            acc_txt = f"Accuracy: {acc_val:.3f}"
+            acc_txt = f"Learn score: {acc_val:.3f}"
             cv2.rectangle(display, (w - 200, 10), (w - 10, 50), (30, 30, 60), -1)
             cv2.putText(display, acc_txt, (w - 188, 38),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 220, 100), 2, cv2.LINE_AA)
